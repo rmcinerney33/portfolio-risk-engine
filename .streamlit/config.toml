@@ -1,0 +1,10 @@
+# Streamlit Community Cloud configuration.
+[theme]
+base = "light"
+primaryColor = "#2c7fb8"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f4f6f8"
+
+[server]
+headless = true
+enableCORS = false

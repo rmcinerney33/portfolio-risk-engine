@@ -1,0 +1,12 @@
+# Slim dependency set for the FastAPI backend (Render).
+# Excludes streamlit/plotly/matplotlib/tabulate -- the API runtime path never
+# imports them -- to keep the container small enough for a free-tier instance.
+numpy
+pandas
+scipy
+pyarrow
+yfinance
+PyYAML
+arch           # GARCH volatility (imported lazily by the parametric model)
+fastapi
+uvicorn[standard]

@@ -1,0 +1,15 @@
+# Render blueprint for the FastAPI backend.
+# Deploy: push to GitHub, then on Render "New +" -> "Blueprint" and point at this repo.
+services:
+  - type: web
+    name: portfolio-risk-api
+    runtime: python
+    plan: free
+    buildCommand: "pip install -r requirements-api.txt"
+    # $PORT is injected by Render. The committed artifacts/ + data/cache/ mean no
+    # yfinance call is needed at boot for the default portfolio.
+    startCommand: "uvicorn api.main:app --host 0.0.0.0 --port $PORT"
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
