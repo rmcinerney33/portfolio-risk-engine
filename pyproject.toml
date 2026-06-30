@@ -23,6 +23,8 @@ dependencies = [
     "tabulate",
     "arch",
     "statsmodels",
+    "scikit-learn",
+    "joblib",
 ]
 
 [project.optional-dependencies]

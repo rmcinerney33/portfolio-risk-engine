@@ -23,5 +23,10 @@ fastapi
 uvicorn[standard]
 streamlit
 plotly
+# ML volatility forecasting (extension) -- scikit-learn's histogram gradient
+# boosting is the GB engine (LightGBM-family, no system OpenMP/libomp dependency,
+# so the project stays pip-only and deployable everywhere).
+scikit-learn
+joblib
 # Tests (Phase 6)
 pytest
