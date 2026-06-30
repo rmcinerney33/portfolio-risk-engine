@@ -54,6 +54,7 @@ def main() -> None:
         ParametricVaR("normal", "sample"),
         ParametricVaR("t", "sample"),
         ParametricVaR("normal", "garch"),
+        ParametricVaR("t", "garch"),    # combined: adaptive vol AND fat tails
         MonteCarloVaR(n_sims=20_000),   # 20k is ample for the tail; keeps backtest fast
     ]
 

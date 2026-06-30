@@ -33,5 +33,6 @@ def default_model_suite() -> list[RiskModel]:
         ParametricVaR(distribution="normal", vol_method="sample"),
         ParametricVaR(distribution="t", vol_method="sample"),
         ParametricVaR(distribution="normal", vol_method="garch"),
+        ParametricVaR(distribution="t", vol_method="garch"),   # GARCH vol + fat tails
         MonteCarloVaR(n_sims=50_000),
     ]
