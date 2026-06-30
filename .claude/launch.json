@@ -1,0 +1,20 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "dashboard",
+      "runtimeExecutable": "/Users/reidmcinerney/Desktop/portfolio-risk-engine/.venv/bin/streamlit",
+      "runtimeArgs": [
+        "run",
+        "/Users/reidmcinerney/Desktop/portfolio-risk-engine/dashboard/app.py",
+        "--server.port",
+        "8512",
+        "--server.headless",
+        "true",
+        "--browser.gatherUsageStats",
+        "false"
+      ],
+      "port": 8512
+    }
+  ]
+}
