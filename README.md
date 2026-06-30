@@ -2,77 +2,288 @@
 
 A multi-method **Value-at-Risk (VaR)** and **Expected Shortfall (ES)** engine for a
 multi-asset portfolio, with rigorous **backtesting** (Kupiec & Christoffersen),
-**historical + hypothetical stress testing**, a **FastAPI** backend and a
-**Streamlit** dashboard.
+**historical + hypothetical stress testing**, a **FastAPI** backend and an
+interactive **Streamlit** dashboard.
 
-The goal is not just to produce VaR numbers — it is to show *where each method
-breaks down and why*. A model that fails a backtest in an explainable way (the
-parametric-normal model in 2008, for instance) is the whole point.
+The point of this project is not to produce VaR numbers. It is to show *where each
+method breaks down, and why* — and to prove it with a no-lookahead backtest over 20
+years of real data that spans the 2008 crisis and the 2020 COVID crash.
 
-> **Status:** Phase 1 (data layer) complete. Phases 2–6 in progress.
+---
 
-## Portfolio
+## 🔑 Headline finding
 
-A diversified 7-asset portfolio (target weights, rebalanced to target — see
-*Modeling assumptions*):
+> Estimating a **99% 1-day VaR** every day from 2007–2026 (no lookahead), the
+> textbook **parametric-normal** model was breached on **2.16% of days** — more than
+> double its 1% budget — and on **14.3% of crisis days** (a "99%" VaR breached
+> roughly **1 day in 7**). Swapping in **Student-t** innovations on *identical*
+> volatility raised the 99% Expected Shortfall estimate by **~38%** and made the
+> model statistically calibrated in calm markets (Kupiec p = 0.21, vs 0.00 for
+> normal). A **GARCH-t** model — adaptive volatility *and* fat tails — was the only
+> one of six both calm-calibrated **and** crisis-adaptive, cutting crisis breaches
+> from 28 to 6.
 
-| Class      | Holdings                          | Weight |
-|------------|-----------------------------------|--------|
-| Equity     | AAPL, MSFT (15% ea); JPM, JNJ, XOM (10% ea) | 60% |
-| Bond       | TLT (20+yr Treasuries)            | 25%    |
-| Commodity  | GLD (gold)                        | 15%    |
+That single paragraph is the project. Everything below is the machinery that earns
+the right to say it.
 
-The bond and gold sleeves are deliberately included: they are the assets that
-decouple from equities in a crisis, which is what makes the backtest and stress
-tests interesting (TLT averages **−0.24** correlation to the equity sleeve).
+---
 
-## Methods (planned)
-
-| Phase | Component |
-|-------|-----------|
-| 1 | Data layer: yfinance pull, parquet cache, validation, returns ✅ |
-| 2 | VaR/ES: historical simulation, parametric (normal + Student-t + GARCH), Monte Carlo |
-| 3 | Backtesting: rolling no-lookahead, Kupiec POF, Christoffersen independence + joint |
-| 4 | Stress testing: 2008 GFC & COVID replay, factor-shock scenarios |
-| 5 | FastAPI backend + Streamlit dashboard |
-| 6 | Docs, unit tests, deployment |
-
-## Modeling assumptions (Phase 1)
-
-These are deliberate simplifications, flagged so they can be defended:
-
-1. **Constant (daily-rebalanced) weights.** The portfolio is assumed rebalanced to
-   target weights every day, so the weight vector is fixed. This makes the
-   covariance math exact but ignores the weight drift a true buy-and-hold portfolio
-   would experience between rebalances.
-2. **Adjusted prices.** We use split- and dividend-adjusted close prices
-   (`auto_adjust=True`), so returns reflect an investor's total experience rather
-   than mechanical jumps on ex-div / split dates.
-3. **Returns convention.** Portfolio returns are built in *simple* space (the only
-   space where cross-asset weighting is exact) and converted to *log* space for the
-   models. Asset covariances are estimated on log returns. See `data/returns.py`.
-4. **Short gaps forward-filled** (≤ 3 days); longer gaps are flagged as errors
-   rather than silently filled.
-
-## Setup
+## Quick start (local)
 
 ```bash
+git clone <this repo> && cd portfolio-risk-engine
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-# Phase 1 checkpoint: validation report, annualized stats, correlation matrix, figures
-python scripts/phase1_checkpoint.py
+# (optional) regenerate the price cache + backtest artifact — already committed
+python scripts/precompute.py
+
+# the interactive dashboard (the easiest way to explore everything)
+streamlit run dashboard/app.py            # -> http://localhost:8501
+
+# the API (interactive docs at /docs)
+uvicorn api.main:app --reload             # -> http://localhost:8000
+
+# the per-phase analysis scripts that produced the figures in reports/
+python scripts/phase1_checkpoint.py       # data, stats, correlations
+python scripts/phase2_checkpoint.py       # VaR/ES comparison, GARCH, MC convergence
+python scripts/phase3_checkpoint.py       # backtest + breach visualizations
+python scripts/phase4_checkpoint.py       # stress tests
+
+# the test suite (offline, ~4s)
+pytest
 ```
 
-Market data is cached to `data/cache/*.parquet` on first run, so subsequent runs
-are offline and reproducible.
+The committed price cache (`data/cache/`) and backtest artifact
+(`artifacts/backtests.parquet`) mean a clean clone runs **without any network call**.
 
-## Project layout
+---
+
+## The portfolio
+
+A diversified 7-asset portfolio (editable in [`config/portfolio.yaml`](config/portfolio.yaml)):
+
+| Class      | Holdings                                    | Weight |
+|------------|---------------------------------------------|--------|
+| Equity     | AAPL, MSFT (15% ea); JPM, JNJ, XOM (10% ea) | 60%    |
+| Bond       | TLT (20+yr Treasuries)                      | 25%    |
+| Commodity  | GLD (gold)                                  | 15%    |
+
+History runs from **2005-01-03** (the earliest date all assets — GLD is the binding
+constraint — have data, and it spans both crises). The bond and gold sleeves are
+deliberate: they are the assets that *decouple* from equities in a crisis (TLT
+averages **−0.24** correlation to the equity sleeve), which is what makes the
+backtest and stress tests interesting. Portfolio summary stats: **+14.6%** annualized
+return, **12.2%** vol (below *every* single holding — diversification working),
+Sharpe **1.03**, and **excess kurtosis ≈ 9** — the fat tails that doom the normal model.
+
+---
+
+## Methodology — the three methods, explained
+
+All three implement one `RiskModel` interface (`src/riskengine/models/`) so they are
+genuinely swappable and compared apples-to-apples. Everything is computed in
+**log-return space**; a **loss** is `L = −r`; VaR and ES are reported as **positive
+loss fractions**. ES ≥ VaR always.
+
+### 1. Historical simulation
+*Make no distributional assumption — let the data's own tail speak.* Sort the
+trailing window of portfolio returns; the 99% VaR is the **1st percentile** (sign
+flipped to a positive loss); ES is the **average of all losses beyond it**.
+- **Strength:** captures the real fat tails and skew automatically.
+- **Weakness:** purely backward-looking (it cannot produce a loss worse than the
+  worst day in its window) and equal-weights every day, so it reacts slowly to a new
+  volatility regime. Both weaknesses are visible in the backtest.
+
+### 2. Parametric (variance-covariance)
+*Assume a distribution with mean μ and volatility σ, and read the tail off in closed
+form.* Three knobs, each a deliverable:
+- **Normal** — the classic. `VaR = −μ + σ·Φ⁻¹(α)`, `ES = −μ + σ·φ(z)/(1−α)`.
+  For constant weights, σ here is identically the variance-covariance volatility
+  `√(wᵀΣw)` (verified in the Phase 2 checkpoint to 4 decimals).
+- **Student-t** — fat tails. We hold μ and σ *identical to the normal model* and
+  change only the tail **shape**, so any difference is purely the fat-tail effect.
+  We estimate degrees of freedom ν by MLE (≈ 4.2 here — very fat) and use the
+  closed-form t tail-expectation for ES.
+- **GARCH(1,1) volatility** — instead of a static σ, fit a GARCH(1,1) (via `arch`)
+  and use its 1-step-ahead **conditional** volatility, which jumps the instant
+  volatility regime-shifts (e.g. March 2020) rather than waiting for a rolling
+  window to fill up. *Scope note:* GARCH is fit **univariately on the portfolio
+  series** — a full multivariate DCC-GARCH is deliberately out of scope; for a
+  single fixed-weight portfolio the univariate fit captures the volatility dynamics
+  with far less fragility.
+
+### 3. Monte Carlo
+*Simulate the joint behaviour of the assets, then re-aggregate.* Estimate the asset
+mean vector and covariance Σ; factor `Σ = LLᵀ` (Cholesky); draw `X = μ + Z·Lᵀ` to
+turn independent normal noise into **correlated** asset returns; aggregate to a
+portfolio return (in simple space, then back to log — consistent with the other
+methods); take the empirical tail of 50,000 simulations.
+- **Convergence check:** the 99% VaR is noisy at N=100 and stable by N≈10,000
+  (drift to 100k < 2%).
+- **Extensible by design:** the *only* distributional assumption lives in one method,
+  `_draw_iid_shocks`. A `MultivariateTMonteCarloVaR` subclass swaps in fat-tailed
+  (chi-square scale-mixture) draws by overriding just that method — the Cholesky
+  correlation and aggregation are inherited unchanged.
+
+### Confidence levels & horizons
+All methods compute at **95% and 99%** and at **1-day and 10-day** horizons. The
+10-day uses **square-root-of-time scaling** (`VaR₁₀ = √10 · VaR₁`). This assumes IID
+returns — which they are **not**: real returns show volatility clustering, so
+sqrt-time *understates* multi-day risk when high-vol days cluster. We use it because
+it is the regulatory standard and keeps the methods comparable, and the **GARCH
+model is the concrete demonstration of where the IID assumption fails**.
+
+---
+
+## Backtesting — the credibility core
+
+For each test day we forecast the 99% VaR from the trailing 500 days ending the
+*prior* day (no lookahead), then check whether the next day's loss breached it. We
+then run three likelihood-ratio tests (`src/riskengine/backtest.py`):
+
+- **Kupiec POF** — is the breach *rate* right (≈1% for a 99% VaR)? ~ χ²(1)
+- **Christoffersen independence** — are breaches *independent*, or do they *cluster*?
+  ~ χ²(1)
+- **Christoffersen conditional coverage** — joint test of both. ~ χ²(2)
+
+### Results (99% VaR, 4,904 test days 2007–2026, expected 49 breaches)
+
+| Method | Breaches | Rate | Calm Kupiec p | Crisis rate | Joint |
+|---|---|---|---|---|---|
+| Historical | 69 | 1.41% | **0.57** ✅ | 9.2% | FAIL |
+| Parametric-Normal | 106 | 2.16% | 0.00 ❌ | 14.3% | FAIL |
+| Parametric-t | 79 | 1.61% | **0.21** ✅ | 11.7% | FAIL |
+| Parametric-Normal-GARCH | 90 | 1.84% | 0.00 ❌ | 3.6% | FAIL |
+| **Parametric-t-GARCH** | **66** | **1.35%** | **0.07** ✅ | **3.1%** | FAIL |
+| Monte Carlo | 105 | 2.14% | 0.00 ❌ | 14.3% | FAIL |
+
+**How to read this — and why "everyone FAILs" is the correct, honest result:**
+- The **full-period joint test rejects every model**, because breaches genuinely
+  *cluster* in the two crises and the independence test correctly detects it. No
+  static-window model eliminates crisis clustering; hiding that would be dishonest.
+- The **discriminating** result is the **crisis-vs-calm split**. In *calm* markets,
+  Historical and the two t-models are statistically calibrated (Kupiec p > 0.05);
+  the normal and Monte-Carlo models are mis-calibrated *everywhere*.
+- The proof this is *real and not a bug*: the good models pass Kupiec in calm
+  periods. A lookahead error or breach-inflating bug would corrupt calm calibration
+  too. The *selective* failure (calm fine, crisis breaks) is the signature of a
+  correct backtest. (The GARCH conditional-variance recursion is separately verified
+  to match `arch`'s own filter to 1e-18.)
+- **GARCH-normal** fixed the *timing* (crisis breaches 28 → 7) but over-breached in
+  calm, because normal innovations capture volatility clustering but not conditional
+  fat tails. **GARCH-t** added the fat tails and fixed both — the only model both
+  calm-calibrated and crisis-adaptive.
+
+See [`reports/phase3_breaches.png`](reports/phase3_breaches.png) (breach map per
+method) and [`reports/phase3_returns_vs_var.png`](reports/phase3_returns_vs_var.png)
+(the normal VaR line failing to keep up through 2008).
+
+---
+
+## Stress testing
+
+VaR describes a *bad day*; stress tests describe a *named disaster* — a multi-week
+path a one-day quantile cannot capture (`src/riskengine/stress.py`).
+
+**Historical replay** of real crises on today's weights:
+
+| Scenario | Total return | Max drawdown |
+|---|---|---|
+| COVID crash (Feb–Mar 2020) | −18.0% | −18.5% |
+| 2022 rate/inflation selloff | −15.7% | −16.7% |
+| 2008 GFC (Sep–Nov) | −9.2% | −19.2% |
+
+**Factor shock** (structural, *not* a replay): equity −15% **and** rates +100bps →
+**−12.4%**. Equity-market betas are estimated from data (vs SPY); the rate leg hits
+bonds via key-rate **duration** (TLT ≈ 17, so +100bps → −17% before the equity offset).
+
+**The finding that anchors the stress-testing story:**
+
+> **The "safe" bond sleeve (TLT) flips role entirely.** In 2008 it was the portfolio's
+> single biggest *help* (+3.5% contribution — flight-to-quality rally); in a rate
+> shock it is the single biggest *hurt* (−3.4%, larger than any equity). A pure 2008
+> replay — where bonds rally — would *completely miss* the 2022-style regime where
+> stocks and long bonds fall together. That is why you need a factor shock, not just
+> history.
+
+Stress losses run **2–3× the 10-day 99% VaR**; the gap is driven by both the short
+reporting horizon and a benign estimation window with no crisis-magnitude days —
+exactly why regulators require stress testing on top of VaR. See
+[`reports/phase4_contributions.png`](reports/phase4_contributions.png).
+
+---
+
+## Architecture
 
 ```
-config/portfolio.yaml      # editable portfolio: tickers + weights
-src/riskengine/data/       # loader, validation, returns, portfolio pipeline
-scripts/                   # per-phase checkpoint scripts
-tests/                     # unit tests for the risk math (Phase 6)
-reports/                   # generated figures
+config/portfolio.yaml        editable portfolio (tickers + weights)
+src/riskengine/
+  data/      loader (yfinance + parquet cache + retry/backoff), validation,
+             returns (simple-vs-log conventions), Portfolio pipeline
+  models/    RiskModel interface; historical, parametric (normal/t/GARCH), Monte Carlo
+  backtest.py  Kupiec/Christoffersen tests + no-lookahead rolling backtest
+  stress.py    historical replay + structural factor shock
+  service.py   shared cached core used by BOTH the API and the dashboard
+api/main.py    FastAPI backend (OpenAPI docs at /docs)
+dashboard/app.py   Streamlit dashboard (5 tabs, plain-English labels)
+scripts/       per-phase analysis checkpoints + precompute.py
+tests/         36 offline unit tests for the risk math
+artifacts/     precomputed backtest (so nothing slow runs at request time)
 ```
+
+**Design decision:** the rolling backtest (~100s) is *precomputed* into
+`artifacts/backtests.parquet`. At runtime the service loads it and **subsets it by
+date range** (recomputing coverage stats on a boolean array is instant), so no API
+request or dashboard interaction ever blocks on a model fit. The dashboard talks to
+`RiskService` directly (reliable as a single deployable); the FastAPI app exposes the
+same core over HTTP.
+
+---
+
+## Testing
+
+36 unit tests (`pytest`, ~4s, fully offline on synthetic data) cover the risk math —
+*not* the dashboard. Highlights: normal VaR vs the z-score, Student-t fatter-than-
+normal and its convergence to normal, Monte-Carlo recovering the analytic normal VaR,
+the Kupiec statistic against a hand-derived textbook value (12.9555), Christoffersen
+rejecting clustered breaches but accepting spread ones, the **no-lookahead property
+of the backtest**, and the factor-shock signs/aggregation.
+
+---
+
+## Modeling assumptions & known limitations
+
+Deliberate simplifications, flagged so they can be defended in an interview:
+
+1. **Constant (daily-rebalanced) weights** — the weight vector is fixed, making the
+   covariance math exact, but ignoring the weight drift a true buy-and-hold portfolio
+   experiences between rebalances.
+2. **Adjusted prices** — split/dividend-adjusted close, so returns reflect total
+   investor experience, not mechanical ex-div/split jumps.
+3. **sqrt-time horizon scaling** assumes IID returns (breaks under volatility
+   clustering); used as the regulatory-standard approximation, caveat documented.
+4. **Univariate GARCH** on the portfolio series, not multivariate DCC-GARCH.
+5. **Factor shock** uses key-rate durations by asset class (TLT = 17) and single-
+   factor equity betas — a transparent structural model, not a full term-structure model.
+6. **No options / derivatives / non-linear payoffs**, **no short positions**, **single
+   currency** — out of scope by design (a tightly-scoped project done well).
+7. **Free data (yfinance)** — survivorship and adjustment quirks are possible; a
+   pre-compute validation step screens for gaps, stale prices and bad ticks.
+
+---
+
+## Deployment
+
+The API and dashboard are independently deployable. See
+[`DEPLOYMENT.md`](DEPLOYMENT.md) for step-by-step Render (API) + Streamlit Community
+Cloud (dashboard) instructions and the included config files.
+
+- **Dashboard:** _add Streamlit Cloud link after deploy_
+- **API:** _add Render link after deploy_ (docs at `/docs`)
+
+---
+
+## License
+
+MIT.
