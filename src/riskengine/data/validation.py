@@ -181,7 +181,10 @@ def validate_prices(
             )
 
     # ---- 5) extreme single-day moves -------------------------------------------
-    log_ret = np.log(prices / prices.shift(1))
+    # Non-positive prices (already flagged as ERROR above) would log to NaN; ignore
+    # the resulting numpy warning here -- those rows are caught by check (2).
+    with np.errstate(invalid="ignore", divide="ignore"):
+        log_ret = np.log(prices / prices.shift(1))
     for t in prices.columns:
         extremes = log_ret[t].dropna()
         hits = extremes[extremes.abs() > extreme_log_return]
