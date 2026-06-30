@@ -1,0 +1,36 @@
+# =============================================================================
+# Portfolio configuration
+# =============================================================================
+# A diversified multi-asset portfolio: 5 large-cap equities across sectors,
+# one long-duration Treasury ETF (TLT) and one gold ETF (GLD). The bond + gold
+# sleeves are deliberately included because they are the assets that decouple
+# from equities in a crisis -- which is exactly what makes the backtest and the
+# stress tests interesting.
+#
+# `weight` values are TARGET weights and must sum to 1.0. They are interpreted
+# under a CONSTANT-WEIGHT (daily-rebalanced) assumption -- the portfolio is
+# assumed to be rebalanced back to these weights every day. This is the standard
+# simplifying assumption for a VaR engine; see README "Modeling assumptions" for
+# why we use it and how buy-and-hold weight drift would differ.
+# =============================================================================
+
+name: "Diversified Multi-Asset (60/25/15)"
+base_currency: USD
+
+# History start. 2005-01-03 is chosen so the sample spans BOTH the 2008 GFC and
+# the 2020 COVID crash (both are required by the Phase 3 backtest). It is also the
+# earliest date on which every asset has data: GLD's inception was Nov-2004 and
+# TLT's was Jul-2002, so the gold ETF is the binding constraint.
+history_start: "2005-01-03"
+
+# Annual risk-free rate used only for Sharpe-style summary stats (not for VaR).
+risk_free_rate: 0.02
+
+assets:
+  - { ticker: AAPL, name: "Apple Inc.",                       asset_class: Equity,    weight: 0.15 }
+  - { ticker: MSFT, name: "Microsoft Corp.",                  asset_class: Equity,    weight: 0.15 }
+  - { ticker: JPM,  name: "JPMorgan Chase & Co.",             asset_class: Equity,    weight: 0.10 }
+  - { ticker: JNJ,  name: "Johnson & Johnson",                asset_class: Equity,    weight: 0.10 }
+  - { ticker: XOM,  name: "Exxon Mobil Corp.",                asset_class: Equity,    weight: 0.10 }
+  - { ticker: TLT,  name: "iShares 20+ Year Treasury Bond",   asset_class: Bond,      weight: 0.25 }
+  - { ticker: GLD,  name: "SPDR Gold Shares",                 asset_class: Commodity, weight: 0.15 }

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "portfolio-risk-engine"
+version = "0.1.0"
+description = "Multi-method portfolio Value-at-Risk / Expected Shortfall engine with backtesting and stress testing."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Reid McInerney" }]
+
+# Runtime deps are pinned loosely here; requirements.txt is the canonical install file.
+dependencies = [
+    "numpy",
+    "pandas",
+    "scipy",
+    "pyarrow",
+    "yfinance",
+    "PyYAML",
+    "matplotlib",
+    "tabulate",
+    "arch",
+    "statsmodels",
+]
+
+[project.optional-dependencies]
+api = ["fastapi", "uvicorn[standard]"]
+dashboard = ["streamlit", "plotly"]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

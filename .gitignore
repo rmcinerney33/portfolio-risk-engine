@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+# Cached market data (regenerated from yfinance on first run)
+data/cache/*.parquet
+
+# Generated reports / figures are tracked selectively; ignore scratch
+reports/*.tmp.png
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

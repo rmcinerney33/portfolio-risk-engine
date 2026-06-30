@@ -1,0 +1,27 @@
+# Core numerical / data stack
+numpy
+pandas
+scipy
+pyarrow          # parquet cache backend
+
+# Market data
+yfinance
+
+# Config
+PyYAML
+
+# Reporting / checkpoints
+matplotlib
+tabulate
+
+# --- Added in later phases (kept here so a clean install runs every phase) ---
+# Volatility modeling (Phase 2)
+arch
+statsmodels
+# API + dashboard (Phase 5)
+fastapi
+uvicorn[standard]
+streamlit
+plotly
+# Tests (Phase 6)
+pytest
