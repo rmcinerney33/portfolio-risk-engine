@@ -63,6 +63,8 @@ class RiskService:
         self._pf: Portfolio | None = None
         self._spy_ret: pd.Series | None = None
         self._backtests: dict[str, BacktestResult] | None = None
+        self._ml_forecast: pd.Series | None = None
+        self._ml_loaded = False
 
     # ----------------------------------------------------------------- portfolio
     def portfolio(self) -> Portfolio:
@@ -106,13 +108,31 @@ class RiskService:
         window = window or self.window
         inputs = RiskInputs.from_portfolio(self.portfolio(), window=window)
         out = []
-        for model in _model_suite():
+        for model in self._models():
             for c in confidences:
                 for h in horizons:
                     est = model.estimate(inputs, confidence=c, horizon=h)
                     out.append({"method": model.name, "confidence": c, "horizon_days": h,
                                 "var": round(est.var, 6), "es": round(est.es, 6)})
         return out
+
+    # ----------------------------------------------------- model suite (+ ML)
+    def ml_vol_forecast(self) -> pd.Series | None:
+        """Load the precomputed walk-forward ML vol forecast artifact, if present."""
+        if not self._ml_loaded:
+            path = self.artifacts_dir / "ml_vol_forecast.parquet"
+            if path.exists():
+                self._ml_forecast = pd.read_parquet(path)["ml_vol"]
+            self._ml_loaded = True
+        return self._ml_forecast
+
+    def _models(self) -> list:
+        """The six base methods, plus Parametric-ML-Vol when its artifact exists."""
+        models = _model_suite()
+        ml = self.ml_vol_forecast()
+        if ml is not None:
+            models.append(ParametricVaR("normal", "ml", ml_forecast=ml))
+        return models
 
     # ------------------------------------------------------------------ backtest
     def _ensure_backtests(self) -> dict[str, BacktestResult]:
@@ -128,7 +148,7 @@ class RiskService:
     def _compute_backtests(self) -> dict[str, BacktestResult]:
         pf = self.portfolio()
         return {m.name: run_backtest(m, pf, window=self.window, confidence=BACKTEST_CONFIDENCE)
-                for m in _model_suite()}
+                for m in self._models()}
 
     def _load_backtests(self, path: Path) -> dict[str, BacktestResult]:
         df = pd.read_parquet(path)
@@ -138,9 +158,14 @@ class RiskService:
             if col == "realized" or not col.endswith("::var"):
                 continue
             name = col[: -len("::var")]
+            var = df[f"{name}::var"]
+            # A method may cover fewer dates than the shared index (e.g. the ML
+            # variant only starts once it has training history). Restrict each
+            # result to that method's own non-NaN dates so its stats are correct.
+            mask = var.notna()
             results[name] = BacktestResult(
                 method=name, confidence=BACKTEST_CONFIDENCE,
-                realized=realized, var=df[f"{name}::var"], es=df[f"{name}::es"],
+                realized=realized[mask], var=var[mask], es=df[f"{name}::es"][mask],
             )
         return results
 

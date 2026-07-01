@@ -30,6 +30,7 @@ st.set_page_config(page_title="Portfolio Risk Engine", page_icon="📉", layout=
 
 CRISIS_RED = "#c0392b"
 ACCENT = "#2c7fb8"
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @st.cache_resource(show_spinner="Loading risk engine (prices + precomputed backtest)…")
@@ -66,8 +67,9 @@ with st.sidebar:
     )
     st.caption("Built as a quantitative risk portfolio project.")
 
-tab_pf, tab_var, tab_bt, tab_stress, tab_custom = st.tabs(
-    ["🧩 Portfolio", "📊 VaR / ES", "🎯 Backtest", "🌩️ Stress test", "🛠️ Custom portfolio"]
+tab_pf, tab_var, tab_bt, tab_stress, tab_ml, tab_custom = st.tabs(
+    ["🧩 Portfolio", "📊 VaR / ES", "🎯 Backtest", "🌩️ Stress test",
+     "🤖 ML vol", "🛠️ Custom portfolio"]
 )
 
 
@@ -246,6 +248,49 @@ with tab_stress:
     st.caption("Push rates up and watch **TLT** turn red: the “safe” bond sleeve "
                "amplifies the loss in a rate shock, the way it did in 2022 — the "
                "opposite of its 2008 role. That is why one historical scenario is not enough.")
+
+
+# -------------------------------------------------------------------- ML vol tab
+with tab_ml:
+    st.subheader("Can machine learning forecast volatility better than GARCH?")
+    st.info(
+        "An extension to the engine. A gradient-boosting model (scikit-learn "
+        "HistGradientBoosting) forecasts next-day volatility from 21 **causal** "
+        "features — rolling vols, return shape, EWMA, a causal GARCH estimate, and "
+        "**VIX** — and we benchmark it honestly against GARCH(1,1) and a naive "
+        "20-day baseline against realized vol. The winner is wired into the VaR "
+        "pipeline as the `Parametric-ML-Vol` method (see the Backtest tab)."
+    )
+    c1, c2, c3 = st.columns(3)
+    c1.metric("ML test RMSE", "5.70%", "lowest — wins")
+    c2.metric("GARCH(1,1) RMSE", "6.29%")
+    c3.metric("Naive-20d RMSE", "6.95%")
+    st.caption("RMSE vs realized vol (annualized pts), out-of-sample test = 2020+. "
+               "ML wins overall and by the widest margin in the 2020 stress window "
+               "(15.8% vs GARCH 19.5%). **Honest caveat:** the edge is driven mostly "
+               "by the VIX feature — forward-looking implied vol a univariate GARCH "
+               "cannot use. Strip VIX out and the gap narrows sharply.")
+
+    for img, cap in [("reports/ml_vol_forecasts.png",
+                      "Forecasts vs realized vol — full test window + 2020 COVID zoom"),
+                     ("reports/ml_importance.png",
+                      "Permutation importance — VIX dominates the forecast")]:
+        p = ROOT / img
+        if p.exists():
+            st.image(str(p), caption=cap, width="stretch")
+
+    methods = svc.backtest_methods()
+    if "Parametric-ML-Vol" in methods:
+        st.markdown("**As a VaR method, the ML vol forecast backtests like this (99%):**")
+        mlbt = svc.backtest("Parametric-ML-Vol")
+        d1, d2, d3, d4 = st.columns(4)
+        d1.metric("Breaches", mlbt["breaches"], f"vs {mlbt['expected_breaches']:.0f} expected")
+        d2.metric("Breach rate", pct(mlbt["breach_rate"]))
+        d3.metric("Kupiec p", f"{mlbt['kupiec']['pvalue']:.3f}")
+        d4.metric("Verdict", mlbt["verdict"])
+        st.caption(f"ML-vol VaR backtest covers {mlbt['start']} → {mlbt['end']} "
+                   "(it starts later than the other methods because the model needs "
+                   "initial training history, so it does not see 2008).")
 
 
 # ------------------------------------------------------------- Custom portfolio tab

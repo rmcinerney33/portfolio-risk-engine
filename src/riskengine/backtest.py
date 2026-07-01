@@ -267,6 +267,40 @@ def _garch_rolling_forecast(pr, window, confidence, distribution, refit_every) -
     return pd.Series(var, name="var"), pd.Series(es, name="es")
 
 
+def _ml_rolling_forecast(ml_forecast, pr, window, confidence, distribution) -> tuple[pd.Series, pd.Series]:
+    """
+    Backtest path for the ML-vol variant. `ml_forecast` is a date-indexed series of
+    predicted DAILY vol where `ml_forecast[d]` was produced from features through
+    d-1 (the walk-forward, no-lookahead series built by precompute). For each test
+    day we read that sigma and apply the same closed-form VaR as the other
+    parametric methods. Days before the ML forecast begins (it needs initial
+    training history) are skipped, so the ML backtest starts later than the others.
+    """
+    from .models.parametric import estimate_dof, normal_var_es, student_t_var_es
+
+    r = pr.dropna()
+    idx = r.index
+    var, es = {}, {}
+    fc = ml_forecast.dropna()
+    for t in range(window, len(idx)):
+        date = idx[t]
+        if date not in fc.index:
+            continue
+        sigma = float(fc.loc[date])
+        if not np.isfinite(sigma) or sigma <= 0:
+            continue
+        wnd = r.iloc[t - window:t]
+        mu = float(wnd.mean())
+        if distribution == "normal":
+            v, e = normal_var_es(mu, sigma, confidence)
+        else:
+            nu = estimate_dof(((wnd - wnd.mean()) / wnd.std(ddof=1)).to_numpy())
+            v, e = student_t_var_es(mu, sigma, confidence, nu)
+        var[date] = v
+        es[date] = e
+    return pd.Series(var, name="var"), pd.Series(es, name="es")
+
+
 def run_backtest(model, pf, window: int = 500, confidence: float = 0.99,
                  garch_refit_every: int = 21) -> BacktestResult:
     """Run the rolling backtest of `model` over the full forecastable period."""
@@ -278,6 +312,8 @@ def run_backtest(model, pf, window: int = 500, confidence: float = 0.99,
 
     if isinstance(model, ParametricVaR) and model.vol_method == "garch":
         var, es = _garch_rolling_forecast(pr, window, confidence, model.distribution, garch_refit_every)
+    elif isinstance(model, ParametricVaR) and model.vol_method == "ml":
+        var, es = _ml_rolling_forecast(model._ml_forecast, pr, window, confidence, model.distribution)
     else:
         var, es = _generic_rolling_forecast(model, pr, ar, weights, window, confidence)
 

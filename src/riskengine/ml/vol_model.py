@@ -43,6 +43,36 @@ def _rmse(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.sqrt(np.mean((np.asarray(a) - np.asarray(b)) ** 2)))
 
 
+def walk_forward_forecast(X: pd.DataFrame, y: pd.Series,
+                          initial_train_end: str = "2009-12-31",
+                          params: dict | None = None) -> pd.Series:
+    """
+    Expanding-window walk-forward prediction with ANNUAL refit -- the rigorous,
+    no-lookahead way to produce an out-of-sample forecast across the whole backtest.
+
+    For each year Y after `initial_train_end`, fit on ALL data strictly before Y and
+    predict Y's rows. The model never trains on the year it predicts, and each row's
+    features are causal, so the full series is genuinely out-of-sample. Returns
+    predicted DAILY vol indexed by feature-row date (made at that day's close).
+    """
+    params = params or {"learning_rate": 0.03, "max_leaf_nodes": 15, "max_iter": 400,
+                        "min_samples_leaf": 40, "l2_regularization": 0.1}
+    params = {k: v for k, v in params.items() if not k.startswith("_")}
+    out: dict[pd.Timestamp, float] = {}
+    years = sorted({d.year for d in X.index if d > pd.Timestamp(initial_train_end)})
+    for yr in years:
+        train_mask = X.index <= pd.Timestamp(f"{yr - 1}-12-31")
+        pred_mask = (X.index >= pd.Timestamp(f"{yr}-01-01")) & (X.index <= pd.Timestamp(f"{yr}-12-31"))
+        if int(train_mask.sum()) < 250 or int(pred_mask.sum()) == 0:
+            continue
+        est = HistGradientBoostingRegressor(random_state=RANDOM_STATE, early_stopping=False,
+                                            **params).fit(X[train_mask].to_numpy(), y[train_mask].to_numpy())
+        preds = np.exp(est.predict(X[pred_mask].to_numpy()))
+        for d, p in zip(X.index[pred_mask], preds):
+            out[d] = float(p)
+    return pd.Series(out, name="ml_vol").sort_index()
+
+
 @dataclass
 class MLVolatilityForecaster:
     name: str = "ML-GBR"

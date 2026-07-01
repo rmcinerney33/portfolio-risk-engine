@@ -133,16 +133,24 @@ def garch_conditional_vol(returns: pd.Series, distribution: str = "normal") -> p
 
 # ------------------------------------------------------------------- the model
 class ParametricVaR(RiskModel):
-    def __init__(self, distribution: str = "normal", vol_method: str = "sample") -> None:
+    def __init__(self, distribution: str = "normal", vol_method: str = "sample",
+                 ml_forecast: pd.Series | None = None) -> None:
         if distribution not in ("normal", "t"):
             raise ValueError("distribution must be 'normal' or 't'")
-        if vol_method not in ("sample", "garch"):
-            raise ValueError("vol_method must be 'sample' or 'garch'")
+        if vol_method not in ("sample", "garch", "ml"):
+            raise ValueError("vol_method must be 'sample', 'garch' or 'ml'")
         self.distribution = distribution
         self.vol_method = vol_method
+        # For vol_method='ml': a date-indexed series of predicted DAILY vol (the VaR
+        # sigma) produced by the ML forecaster. Injected so the closed-form VaR is
+        # reused unchanged -- only the volatility SOURCE differs.
+        self._ml_forecast = ml_forecast
         dist_tag = "Normal" if distribution == "normal" else "t"
-        vol_tag = "" if vol_method == "sample" else "-GARCH"
-        self.name = f"Parametric-{dist_tag}{vol_tag}"
+        if vol_method == "ml":
+            self.name = "Parametric-ML-Vol" if distribution == "normal" else "Parametric-t-ML-Vol"
+        else:
+            vol_tag = "" if vol_method == "sample" else "-GARCH"
+            self.name = f"Parametric-{dist_tag}{vol_tag}"
 
     def _estimate_1d(self, inputs: RiskInputs, confidence: float) -> RiskEstimate:
         r = inputs.portfolio_returns.dropna()
@@ -151,6 +159,14 @@ class ParametricVaR(RiskModel):
             res = fit_garch(r, self.distribution)
             mu, sigma, nu_garch = garch_forecast_mu_sigma(res, self.distribution)
             nu = nu_garch if self.distribution == "t" else None
+        elif self.vol_method == "ml":
+            if self._ml_forecast is None:
+                raise ValueError("ParametricVaR(vol_method='ml') needs an ml_forecast series.")
+            # Most recent ML vol forecast available at/by the end of the window.
+            past = self._ml_forecast.loc[self._ml_forecast.index <= r.index[-1]]
+            sigma = float(past.iloc[-1]) if len(past) else float(self._ml_forecast.iloc[-1])
+            mu = float(r.tail(250).mean())  # modest drift; VaR is dominated by sigma
+            nu = estimate_dof(((r - r.mean()) / r.std(ddof=1)).to_numpy()) if self.distribution == "t" else None
         else:
             mu = float(r.mean())
             sigma = float(r.std(ddof=1))
