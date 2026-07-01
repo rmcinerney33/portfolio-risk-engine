@@ -214,6 +214,72 @@ exactly why regulators require stress testing on top of VaR. See
 
 ---
 
+## ML volatility forecasting (extension)
+
+Can a machine-learning model forecast next-day volatility better than GARCH — and
+if so, does that produce a better VaR? We built a gradient-boosting vol forecaster,
+benchmarked it honestly, and plugged it into the parametric pipeline as a 7th method
+(`src/riskengine/ml/`).
+
+**Model & data.** scikit-learn `HistGradientBoostingRegressor` (LightGBM-family
+histogram boosting — chosen over XGBoost so the project stays pip-installable with
+no system `libomp` dependency). It regresses **log 5-day-forward realized volatility**
+on ~20 causal features: lagged returns, rolling vol (5/10/20/60d), rolling
+skew/kurtosis, EWMA (RiskMetrics) vol, a **causal rolling-refit GARCH(1,1) vol**, and
+**VIX** level/change. Every feature is computable at the close of day `t`; the target
+is the only forward-looking quantity. Time-based splits only (train ≤2017, val
+2018–19, test 2020+); hyperparameters by expanding-window `TimeSeriesSplit`.
+Top features by permutation importance: **VIX level** (dominant), then the
+multi-horizon rolling vols.
+
+**Result 1 — ML wins the forecasting contest.** On the 2020+ test set, against
+realized vol:
+
+| Forecast | RMSE (all) | RMSE (2020 stress) | RMSE (calm) |
+|---|---|---|---|
+| **ML (HistGB)** | **5.70%** | **15.77%** | **5.05%** |
+| GARCH(1,1) | 6.29% | 19.45% | 5.35% |
+| Naive (rolling-20d) | 6.95% | 24.55% | 5.50% |
+
+ML beats GARCH on RMSE and MAE, in both stress and calm — it exploits VIX and
+multi-horizon features GARCH structurally cannot. See
+[`reports/ml_vol_forecasts.png`](reports/ml_vol_forecasts.png).
+
+**Result 2 — …but ML *loses* the VaR contest.** Feeding that forecast into the
+parametric VaR as `Parametric-ML-Vol` and backtesting on the **same 2010+ window** as
+every other method:
+
+| Method | Breach rate | Kupiec p |
+|---|---|---|
+| Historical | 1.16% | 0.32 ✅ |
+| Parametric-t | 1.30% | 0.06 ✅ |
+| Parametric-t-GARCH | 1.40% | 0.02 |
+| Parametric-Normal | 1.81% | 0.00 |
+| Parametric-Normal-GARCH | 1.93% | 0.00 |
+| **Parametric-ML-Vol** | **2.49%** | **0.00** |
+
+**The most accurate volatility forecaster produced the *worst* VaR of all seven
+methods.** This is the honest, and most interesting, conclusion:
+
+> **Lower vol-RMSE does not mean better VaR coverage — the two objectives are not
+> aligned.** RMSE rewards predicting the *conditional mean* of realized volatility.
+> VaR coverage rewards a *conservative* buffer that covers the fat left tail of
+> daily returns. GARCH's slower, more persistent vol overshoots slightly, and that
+> overshoot is accidentally protective; the MSE-optimal ML forecast strips that
+> buffer out (and it is trained on a *smoothed* 5-day target and paired with normal
+> innovations that ignore conditional fat tails). Better by the ML metric, worse by
+> the risk metric.
+
+**The takeaway for the pipeline:** we do **not** swap ML into production VaR — GARCH-t
+remains the best risk model. The valuable result is the *demonstration* that a naïve
+"the ML model has lower error, ship it" instinct would have made the risk system
+worse. A fix worth stating as future work: train with an asymmetric/quantile loss (or
+pair the ML vol with Student-t innovations) so the objective matches VaR coverage,
+not point accuracy. LSTM was deliberately deferred (heavy dependency for a stretch
+goal; gradient boosting was the priority).
+
+---
+
 ## Architecture
 
 ```
@@ -243,12 +309,14 @@ same core over HTTP.
 
 ## Testing
 
-36 unit tests (`pytest`, ~4s, fully offline on synthetic data) cover the risk math —
+46 unit tests (`pytest`, ~6s, fully offline on synthetic data) cover the risk math —
 *not* the dashboard. Highlights: normal VaR vs the z-score, Student-t fatter-than-
 normal and its convergence to normal, Monte-Carlo recovering the analytic normal VaR,
 the Kupiec statistic against a hand-derived textbook value (12.9555), Christoffersen
 rejecting clustered breaches but accepting spread ones, the **no-lookahead property
-of the backtest**, and the factor-shock signs/aggregation.
+of the backtest**, the factor-shock signs/aggregation, and (for the ML extension)
+that **tampering with future returns cannot change a past row's features** and that
+the walk-forward forecast never trains on the year it predicts.
 
 ---
 
